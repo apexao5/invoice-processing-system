@@ -1,0 +1,13 @@
+issuer: Sample Vendor Inc
+keywords:
+  - Sample Vendor Inc
+  - INVOICE
+fields:
+  invoice_number: Invoice Number:\s+([A-Z0-9-]+)
+  date: Invoice Date:\s+(\d{2}/\d{2}/\d{4})
+  amount: Total:\s+USD\s+([\d,]+\.\d{2})
+options:
+  currency: USD
+  date_formats:
+    - '%m/%d/%Y'
+  decimal_separator: '.'

@@ -1,0 +1,17 @@
+.env
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+exports/*.csv
+exports/*.json
+invoices/pending/*.pdf
+invoices/processed/*.pdf
+invoices/failed/*.pdf
+!invoices/pending/.gitkeep
+!invoices/processed/.gitkeep
+!invoices/failed/.gitkeep
+!exports/.gitkeep

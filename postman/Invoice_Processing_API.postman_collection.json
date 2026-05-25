@@ -1,0 +1,58 @@
+{
+  "info": {
+    "name": "Invoice Processing API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/health"
+      }
+    },
+    {
+      "name": "Trigger Invoice Processing",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/api/process-invoices"
+      }
+    },
+    {
+      "name": "Get Task Status",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/tasks/{{task_id}}"
+      }
+    },
+    {
+      "name": "Get Processed Invoices",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/invoices?status=processed"
+      }
+    },
+    {
+      "name": "Trigger Daily Export (async)",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{\"format\": \"csv\"}"},
+        "url": "{{base_url}}/api/export/daily"
+      }
+    },
+    {
+      "name": "Trigger Daily Export (sync)",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{\"format\": \"csv\"}"},
+        "url": "{{base_url}}/api/export/daily?sync=true"
+      }
+    }
+  ],
+  "variable": [
+    {"key": "base_url", "value": "http://localhost:8000"},
+    {"key": "task_id", "value": ""}
+  ]
+}
