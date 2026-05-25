@@ -1,14 +1,19 @@
 # Invoice Processing & Daily Export System
 
+Backend service that processes invoice PDFs asynchronously and generates daily export files. Built with **FastAPI**, **Celery**, **Redis**, **SQLAlchemy**, **Microsoft SQL Server**, and **invoice2data** (with **pdfplumber** fallback). Daily exports are produced via the SQL Server stored procedure `dbo.usp_GetDailyProcessedInvoices`.
 
-Processes invoice PDFs asynchronously with **FastAPI**, **Celery**, **SQLAlchemy**, **Microsoft SQL Server**, and **invoice2data**. Generates daily exports via a **SQL Server Stored Procedure**.
+## Features
 
----
+- Drop PDFs into `invoices/pending/` for background processing
+- Extract invoice fields using YAML templates and regex fallback
+- Persist results in SQL Server with `pending`, `processed`, and `failed` statuses
+- REST API to trigger processing, poll tasks, list invoices, and run exports
+- Scheduled scanning via Celery Beat (default: every 5 minutes)
+- Daily CSV/JSON export driven by a stored procedure
 
-## Project Structure
+## Project structure
 
 ```
-project/
 ├── app/
 │   ├── main.py                 # FastAPI application
 │   ├── config.py               # Settings & paths
@@ -23,69 +28,149 @@ project/
 │   │   ├── invoice_extractor.py
 │   │   ├── invoice_processor.py
 │   │   └── export_service.py
-│   └── templates/
-│       └── sample_invoice.yml  # invoice2data template
+│   └── templates/              # invoice2data YAML templates
 ├── invoices/
 │   ├── pending/                # Drop PDFs here
 │   ├── processed/
 │   └── failed/
-├── exports/                    # Daily CSV/JSON files
+├── exports/                    # Daily CSV/JSON output
+├── samples/                    # Sample PDFs for testing
 ├── sql/
 │   ├── 01_create_database.sql
 │   ├── 02_create_schema.sql
 │   └── 03_stored_procedure_daily_export.sql
 ├── scripts/
 │   ├── generate_sample_invoice.py
-│   └── init_sqlserver.sh
+│   ├── init_sqlserver.sh
+│   └── run_tests.sh
 ├── postman/
 ├── requirements.txt
 ├── docker-compose.yml
 └── README.md
 ```
 
----
-
 ## Prerequisites
 
-| Component | Version / Notes |
-|-----------|-----------------|
+| Component | Notes |
+|-----------|--------|
 | Python | 3.11+ |
-| Microsoft SQL Server | 2019+ (Docker image provided) |
-| ODBC Driver | [ODBC Driver 18 for SQL Server](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server) |
-| Redis | 7+ (Celery broker) |
-| poppler-utils | Required by invoice2data `pdftotext` (`sudo apt install poppler-utils`) |
-| unixODBC | `sudo apt install unixodbc unixodbc-dev` (Linux pyodbc dependency) |
+| Microsoft SQL Server | 2019+ (Docker Compose provided) |
+| Redis | 7+ (Celery broker and result backend) |
+| poppler-utils | Required by invoice2data (`sudo apt install poppler-utils`) |
+| ODBC Driver 18 | Optional; only if using `mssql+pyodbc://` instead of `pymssql` |
 
----
+## Quick start
 
-## 1. Project Setup
+### 1. Clone and install
 
 ```bash
+git clone https://github.com/apexao5/invoice-processing-system.git
+cd invoice-processing-system
 
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 pip install reportlab   # optional: generate sample PDFs
-cp .env.example .env    # edit DATABASE_URL if needed
 ```
 
-> **Quick test guide:** See [QUICKSTART.md](QUICKSTART.md)  
-> **Note:** `.env` uses `pymssql` by default (works without unixODBC). For production ODBC, switch `DATABASE_URL` to `mssql+pyodbc://...` after installing ODBC Driver 18.
+### 2. Configure environment
 
----
+Create a `.env` file in the project root (see [Configuration](#configuration)). At minimum, set `DATABASE_URL`, Redis URLs, and paths if you change defaults.
 
-## 2. SQL Server Setup
-
-### Option A — Docker (recommended)
+### 3. Start infrastructure
 
 ```bash
 docker compose up -d
-# Wait ~30s for SQL Server to start, then:
+# Wait ~30s for SQL Server, then initialize the database:
 chmod +x scripts/init_sqlserver.sh
 ./scripts/init_sqlserver.sh
 ```
 
-Or run scripts manually:
+Redis is included in `docker-compose.yml`. Ensure `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` in `.env` point to that instance (default: `localhost:6379`).
+
+### 4. Run the application (three terminals)
+
+**Terminal 1 — API**
+
+```bash
+source .venv/bin/activate
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+- Swagger UI: http://localhost:8000/docs  
+- Health check: http://localhost:8000/health  
+
+**Terminal 2 — Celery worker**
+
+```bash
+source .venv/bin/activate
+celery -A app.celery_app worker --loglevel=info
+```
+
+**Terminal 3 — Celery Beat (optional)**
+
+```bash
+source .venv/bin/activate
+celery -A app.celery_app beat --loglevel=info
+```
+
+Beat periodically enqueues `process_pending_invoices` so PDFs in `invoices/pending/` are scanned without calling the API.
+
+### 5. Process sample invoices
+
+```bash
+# Use bundled samples or generate new ones
+cp samples/*.pdf invoices/pending/
+# or
+python scripts/generate_sample_invoice.py
+```
+
+Then trigger processing via API or wait for Beat.
+
+## Configuration
+
+Environment variables are loaded from `.env` in the project root.
+
+| Variable | Description | Example |
+|----------|-------------|---------|
+| `APP_NAME` | Application display name | `Invoice Processing System` |
+| `LOG_LEVEL` | Logging level | `INFO` |
+| `INVOICES_PENDING_DIR` | Folder for new PDFs | `invoices/pending` |
+| `INVOICES_PROCESSED_DIR` | Successfully processed PDFs | `invoices/processed` |
+| `INVOICES_FAILED_DIR` | Failed PDFs | `invoices/failed` |
+| `EXPORTS_DIR` | Export output directory | `exports` |
+| `DATABASE_URL` | SQLAlchemy connection string | `mssql+pymssql://sa:YourStrong%21Passw0rd@localhost:1433/InvoiceDB` |
+| `CELERY_BROKER_URL` | Redis broker for Celery | `redis://localhost:6379/0` |
+| `CELERY_RESULT_BACKEND` | Redis backend for task results | `redis://localhost:6379/1` |
+| `CELERY_BEAT_SCHEDULE_MINUTES` | How often Beat scans `pending/` | `5` |
+
+Example `.env`:
+
+```env
+APP_NAME=Invoice Processing System
+LOG_LEVEL=INFO
+
+INVOICES_PENDING_DIR=invoices/pending
+INVOICES_PROCESSED_DIR=invoices/processed
+INVOICES_FAILED_DIR=invoices/failed
+EXPORTS_DIR=exports
+
+DATABASE_URL=mssql+pymssql://sa:YourStrong%21Passw0rd@localhost:1433/InvoiceDB
+
+CELERY_BROKER_URL=redis://localhost:6379/0
+CELERY_RESULT_BACKEND=redis://localhost:6379/1
+CELERY_BEAT_SCHEDULE_MINUTES=5
+```
+
+> **Note:** `.env` is not committed to git. Use `pymssql` (above) to avoid installing unixODBC locally. For ODBC, set `DATABASE_URL` to `mssql+pyodbc://...` with [ODBC Driver 18](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server).
+
+## Database setup
+
+### Docker (recommended)
+
+`docker compose up -d` starts SQL Server and Redis. Run `./scripts/init_sqlserver.sh` to apply scripts in `sql/`.
+
+Manual execution:
 
 ```bash
 docker exec -it invoice_sqlserver /opt/mssql-tools18/bin/sqlcmd \
@@ -101,89 +186,40 @@ docker exec -it invoice_sqlserver /opt/mssql-tools18/bin/sqlcmd \
   -i /docker-entrypoint-initdb.d/03_stored_procedure_daily_export.sql
 ```
 
-### Option B — Existing SQL Server
+### Existing SQL Server
 
-Run the three scripts in `sql/` in order against your instance. Update `DATABASE_URL` in `.env`.
+Run `sql/01_create_database.sql`, `02_create_schema.sql`, and `03_stored_procedure_daily_export.sql` in order. Update `DATABASE_URL` in `.env`.
 
-**Stored Procedure:** `dbo.usp_GetDailyProcessedInvoices` returns all `processed` invoices where `CAST(processed_at AS DATE)` equals the export date (default: today UTC).
+**Stored procedure:** `dbo.usp_GetDailyProcessedInvoices` returns processed invoices where `CAST(processed_at AS DATE)` matches the export date (default: today UTC).
 
----
-
-## 3. Run FastAPI
-
-```bash
-source .venv/bin/activate
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-- API docs: http://localhost:8000/docs
-- Health: http://localhost:8000/health
-
----
-
-## 4. Run Celery Worker
-
-```bash
-source .venv/bin/activate
-celery -A app.celery_app worker --loglevel=info
-```
-
----
-
-## 5. Run Celery Beat Scheduler
-
-```bash
-source .venv/bin/activate
-celery -A app.celery_app beat --loglevel=info
-```
-
-**Schedule:** Every **5 minutes** (configurable via `CELERY_BEAT_SCHEDULE_MINUTES` in `.env`).  
-Beat enqueues `process_pending_invoices`; workers execute extraction and DB writes.
-
----
-
-## 6. How to Test APIs
-
-### Generate sample invoices
-
-```bash
-python scripts/generate_sample_invoice.py
-# Creates PDFs in invoices/pending/
-```
-
-### API flow
+## API reference
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| GET | `/health` | Service health check |
 | POST | `/api/process-invoices` | Queue Celery task to scan `invoices/pending/` |
-| GET | `/api/tasks/{task_id}` | Poll task status (PENDING, STARTED, SUCCESS, FAILURE) |
-| GET | `/api/invoices?status=processed` | List stored invoices |
-| POST | `/api/export/daily?sync=true` | Run export immediately (demo) |
-| POST | `/api/export/daily` | Queue async export via Celery |
+| GET | `/api/tasks/{task_id}` | Poll task status |
+| GET | `/api/invoices` | List invoices (`?status=processed`, etc.) |
+| POST | `/api/export/daily` | Queue daily export via Celery |
+| POST | `/api/export/daily?sync=true` | Run export immediately |
 
-**Example:**
+### Example requests
 
 ```bash
-# Trigger processing
 curl -X POST http://localhost:8000/api/process-invoices
 
-# Check task (replace TASK_ID)
 curl http://localhost:8000/api/tasks/TASK_ID
 
-# List invoices
 curl "http://localhost:8000/api/invoices?status=processed"
 
-# Daily export (sync for demo)
 curl -X POST "http://localhost:8000/api/export/daily?sync=true" \
   -H "Content-Type: application/json" \
   -d '{"format": "csv"}'
 ```
 
-Import `postman/Invoice_Processing_API.postman_collection.json` for interactive testing.
+Import `postman/Invoice_Processing_API.postman_collection.json` for interactive testing in Postman.
 
----
-
-## 7. Architecture Explanation
+## Architecture
 
 ```mermaid
 flowchart TB
@@ -205,7 +241,7 @@ flowchart TB
     subgraph Workers[Celery]
         W[Worker: process_pending_invoices]
         E[Worker: generate_daily_export]
-        B[Beat: every 5 min]
+        B[Beat schedule]
     end
 
     subgraph Processing
@@ -239,69 +275,33 @@ flowchart TB
     P3 --> ORM
 ```
 
-### API flow
+### Processing flow
 
-1. Client calls **POST /api/process-invoices** → FastAPI enqueues Celery task → returns `task_id`.
-2. Worker scans `invoices/pending/`, runs **invoice2data** (with YAML templates), falls back to **pdfplumber** regex extraction.
-3. Valid data → SQLAlchemy insert/update with status `processed` → file moved to `processed/`.
-4. Invalid/duplicate → status `failed` + `error_message` → file moved to `failed/`.
-5. **GET /api/tasks/{id}** reads result from Redis backend.
-6. **POST /api/export/daily** calls stored procedure → writes `exports/processed_invoices_YYYY-MM-DD.csv`.
+1. Client calls **POST /api/process-invoices** (or Beat runs on schedule) → task is queued → `task_id` returned.
+2. Worker scans `invoices/pending/`, extracts data with **invoice2data** and YAML templates, then **pdfplumber** fallback.
+3. Success → record saved as `processed` → file moved to `processed/`.
+4. Failure or duplicate invoice number → `failed` + `error_message` → file moved to `failed/`.
+5. **GET /api/tasks/{id}** reads task state from the Redis result backend.
+6. **POST /api/export/daily** runs the stored procedure and writes `exports/processed_invoices_YYYY-MM-DD.csv` (or JSON).
 
-### Celery: workers vs Beat
+### Celery components
 
-| Role | Responsibility |
-|------|----------------|
-| **Beat** | Scheduler only — publishes tasks on cron schedule |
-| **Worker** | Executes tasks — CPU/IO bound PDF parsing |
-| **Broker (Redis)** | Message queue between API/Beat and workers |
-| **Result backend** | Stores task return values for status API |
+| Component | Role |
+|-----------|------|
+| **Beat** | Scheduler; enqueues `process_pending_invoices` every N minutes |
+| **Worker** | Executes tasks (PDF parsing, DB writes, exports) |
+| **Broker** | Redis message queue (`CELERY_BROKER_URL`) |
+| **Result backend** | Stores task results for the status API (`CELERY_RESULT_BACKEND`) |
 
 ### Error handling
 
 | Scenario | Behavior |
 |----------|----------|
-| Invalid PDF | Catch exception → `failed` status → move to `failed/` |
-| Extraction failure | Same + log + optional retry (Celery autoretry) |
-| DB connection failure | Task retries up to 3 times with backoff |
-| Duplicate filename (already processed) | Skip re-processing, move file to `processed/` |
-| Duplicate invoice_number | Mark `failed` with message |
-| Celery task failure | `FAILURE` state visible via task status API |
+| Invalid PDF | `failed` status; file moved to `failed/` |
+| Extraction failure | Same; logged; Celery may retry |
+| DB connection failure | Task retries with backoff |
+| Duplicate filename (already processed) | Skipped; file moved to `processed/` |
+| Duplicate invoice number | `failed` with error message |
+| Celery task failure | Visible as `FAILURE` via task status API |
 
----
-
-## 8. Assumptions
-
-1. **Invoice templates:** Real-world invoices need vendor-specific YAML templates for invoice2data; a sample template plus regex fallback is provided for demos.
-2. **Date matching for export:** “Current day” uses UTC date of `processed_at` (aligned with `GETUTCDATE()` in the stored procedure).
-3. **Currency:** Defaults to `USD` when amount is found but currency is missing.
-4. **Single-tenant:** No authentication on APIs (assignment scope).
-5. **File types:** Only `.pdf` in `pending/` are processed.
-6. **SQL schema:** SQLAlchemy `create_all` on startup complements manual SQL scripts; production would use migrations (Alembic).
-
----
-
-## 9. Submission Checklist
-
-- [x] GitHub-ready project structure
-- [x] SQL scripts (`sql/`)
-- [x] Sample invoice generator (`scripts/generate_sample_invoice.py`)
-- [x] README (this file)
-- [x] `requirements.txt`
-- [x] Docker Compose (SQL Server + Redis)
-- [x] Postman collection
-
----
-
-## 10. Live Demo Talking Points
-
-1. Show folder structure and drop a PDF into `pending/`.
-2. Start worker + Beat; show Beat log enqueueing tasks.
-3. POST process-invoices → GET task status → GET invoices in Swagger.
-4. Query SQL Server `SELECT * FROM invoices`.
-5. `EXEC usp_GetDailyProcessedInvoices @ExportDate = '2026-05-21'`.
-6. POST export/daily → open CSV in `exports/`.
-7. Place corrupt PDF → show `failed/` folder and failed API record.
-
----
 

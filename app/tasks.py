@@ -36,13 +36,14 @@ def process_pending_invoices(self):
                     processed += 1
                 else:
                     failed += 1
-                details.append(
-                    {
-                        "filename": record.filename,
-                        "status": record.status.value,
-                        "invoice_number": record.invoice_number,
-                    }
-                )
+                entry = {
+                    "filename": record.filename,
+                    "status": record.status.value,
+                    "invoice_number": record.invoice_number,
+                }
+                if record.status.value == "failed" and record.error_message:
+                    entry["error_message"] = record.error_message
+                details.append(entry)
             except Exception as exc:
                 failed += 1
                 logger.exception("Error processing %s: %s", pdf_path.name, exc)
